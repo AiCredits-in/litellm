@@ -691,6 +691,52 @@ async def test_fleet_model_rechecks_after_a_lost_create_reply_and_repairs_region
 
 
 @pytest.mark.asyncio
+async def test_define_fleet_model_rejects_existing_id_without_retiring_targets(services: Services) -> None:
+    await asyncio.to_thread(migrate, services.url)
+    edge: Final = _RegionalModels()
+    async with _fleet_replica(_fleet_settings(services), edge) as client:
+        saved: Final = await client.put(_MODEL, params={"create_only": "true"}, json=_MODEL_BODY)
+        assert saved.status_code == 200, saved.text
+        await _wait_model(client, saved.json()["revision"], ("applied", "applied"))
+        before: Final = await client.get(f"{_MODEL}/desired")
+        assert before.status_code == 200, before.text
+        duplicate: Final = await client.put(
+            _MODEL, params={"create_only": "true"}, json={**_MODEL_BODY, "model_name": "other", "dataplanes": ["east"]}
+        )
+        assert duplicate.status_code == 409, duplicate.text
+        assert duplicate.json()["type"] == "urn:litellm:error:fleet-model-id-exists"
+        after: Final = await client.get(f"{_MODEL}/desired")
+        assert after.status_code == 200, after.text
+        assert after.json() == before.json()
+        assert set(edge.rows) == {("east.test", "fleet-example"), ("west.test", "fleet-example")}
+
+
+@pytest.mark.asyncio
+async def test_fleet_model_revision_precondition_preserves_new_targets_and_is_optional(services: Services) -> None:
+    await asyncio.to_thread(migrate, services.url)
+    edge: Final = _RegionalModels()
+    async with _fleet_replica(_fleet_settings(services), edge) as client:
+        east_only: Final = {**_MODEL_BODY, "dataplanes": ["east"]}
+        created: Final = (await client.put(_MODEL, json=east_only)).raise_for_status().json()
+        expanded: Final = await client.put(_MODEL, json={**_MODEL_BODY, "expected_revision": created["revision"]})
+        assert expanded.status_code == 200, expanded.text
+        await _wait_model(client, expanded.json()["revision"], ("applied", "applied"))
+
+        stale: Final = await client.put(_MODEL, json={**east_only, "rpm": 25, "expected_revision": created["revision"]})
+        assert stale.status_code == 409, stale.text
+        assert stale.headers["content-type"] == "application/problem+json"
+        assert stale.json()["type"] == "urn:litellm:error:fleet-revision-conflict"
+        unchanged: Final = (await client.get(f"{_MODEL}/desired")).raise_for_status().json()
+        assert unchanged["revision"] == expanded.json()["revision"]
+        assert unchanged["dataplanes"] == ["east", "west"]
+        assert set(edge.rows) == {("east.test", "fleet-example"), ("west.test", "fleet-example")}
+
+        legacy: Final = await client.put(_MODEL, json={**east_only, "rpm": 25})
+        assert legacy.status_code == 200, legacy.text
+        await _wait_model(client, legacy.json()["revision"], ("applied", "deleted"))
+
+
+@pytest.mark.asyncio
 async def test_fleet_model_release_keeps_the_deployment_and_delete_removes_the_rest(services: Services) -> None:
     await asyncio.to_thread(migrate, services.url)
     edge: Final = _RegionalModels()
@@ -948,6 +994,49 @@ async def _wait_fleet_key(
             if snapshot.revision == revision and tuple(target.state for target in snapshot.dataplanes) == states:
                 return snapshot
             await asyncio.sleep(0.025)
+
+
+@pytest.mark.asyncio
+async def test_fleet_key_revision_precondition_preserves_new_limits_and_is_optional(services: Services) -> None:
+    await asyncio.to_thread(migrate, services.url)
+    east: Final = ("east.test", "east-id")
+    west: Final = ("west.test", "west-id")
+    edge: Final = _RegionalKeys(
+        {
+            east: ("finance", RegionalFleetKey(key_id=east[1])),
+            west: ("finance", RegionalFleetKey(key_id=west[1])),
+        }
+    )
+    async with _fleet_replica(_fleet_settings(services), edge) as client:
+        adopted: Final = (
+            (
+                await client.post(
+                    "/api/v1/fleet/keys/adopt", json={"key_alias": "finance", "dataplanes": ["east", "west"]}
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        path: Final = f"/api/v1/fleet/keys/{adopted['fleet_key_id']}"
+        updated: Final = await client.put(
+            path, json={"dataplanes": ["east", "west"], "rpm_limit": 42, "expected_revision": adopted["revision"]}
+        )
+        assert updated.status_code == 200, updated.text
+        await _wait_fleet_key(client, path, updated.json()["revision"], ("applied", "applied"))
+
+        stale_payload: Final = {"dataplanes": ["east"], "rpm_limit": 24}
+        stale: Final = await client.put(path, json={**stale_payload, "expected_revision": adopted["revision"]})
+        assert stale.status_code == 409, stale.text
+        assert stale.headers["content-type"] == "application/problem+json"
+        assert stale.json()["type"] == "urn:litellm:error:fleet-revision-conflict"
+        unchanged: Final = (await client.get(f"{path}/desired")).raise_for_status().json()
+        assert unchanged["revision"] == updated.json()["revision"]
+        assert unchanged["dataplanes"] == ["east", "west"]
+        assert {key: row.rpm_limit for key, (_, row) in edge.keys.items()} == {east: 42, west: 42}
+
+        legacy: Final = await client.put(path, json=stale_payload)
+        assert legacy.status_code == 200, legacy.text
+        await _wait_fleet_key(client, path, legacy.json()["revision"], ("applied", "deleted"))
 
 
 @pytest.mark.asyncio

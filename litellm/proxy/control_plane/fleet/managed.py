@@ -226,6 +226,7 @@ class FleetService(Generic[TargetT, MappedT, ObservedT, ChangeT]):
         *,
         creates: bool = False,
         deleting: bool = False,
+        expected_revision: str | None = None,
     ) -> AsyncGenerator[Revising[MappedT]]:
         store, _ = runtime_storage(self.runtime)
         try:
@@ -235,6 +236,15 @@ class FleetService(Generic[TargetT, MappedT, ObservedT, ChangeT]):
                 linked: Final = await self.kind.table.mappings(transaction.connection, fleet_id)
                 if (not linked and not creates) or not can_access_targets(principal, _access_ids(linked)):
                     raise self._missing()
+                if expected_revision is not None and (not linked or linked[0].revision != expected_revision):
+                    raise ControlPlaneException(
+                        error_body(
+                            "fleet-revision-conflict",
+                            "Conflict",
+                            409,
+                            "The fleet resource changed. Reload and try again.",
+                        )
+                    )
                 if not deleting:
                     self._reject_deleted(linked)
                 yield Revising(transaction, snapshot, linked)
