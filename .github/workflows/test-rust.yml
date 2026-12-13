@@ -17,6 +17,7 @@ on:
       - "litellm/rust/**"
       - "model_prices_and_context_window.json"
       - "litellm/rust_bridge/**"
+      - "litellm/packaging/litellm-runtime/**"
       - "litellm/scripts/generate_trace_types.py"
       - "litellm/scripts/trace_codegen/**"
       - "litellm/scripts/lens_assets/**"
@@ -112,7 +113,7 @@ jobs:
       - name: Install Python dependencies for the bridge tests
         working-directory: .
         run: |
-          uv sync --frozen --no-install-project
+          uv sync --frozen --no-install-project --no-install-package litellm-runtime
           echo "PYTHONPATH=$PWD/.venv/lib/$(ls .venv/lib)/site-packages" >> "$GITHUB_ENV"
 
       - run: rustup toolchain install --no-self-update
@@ -208,7 +209,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: uv build --wheel --out-dir dist
+      - run: uv build --package litellm-runtime --wheel --out-dir dist
 
       - run: python .github/scripts/verify_linux_native_wheel.py dist/*.whl
         env:
@@ -217,10 +218,10 @@ jobs:
       - run: python tests/unit/rust_bridge/native_route_wheel_test.py dist/*.whl
 
       - name: Run pytest tests/test_litellm_rust with the compiled extension
-        run: make test-rust-extension
+        run: make test-rust-extension RUNTIME_WHEEL="$(realpath dist/litellm_runtime-*.whl)"
 
       - run: >-
-          uv build --wheel --out-dir panic-dist
+          uv build --package litellm-runtime --wheel --out-dir panic-dist
           --config-setting "maturin.build-args=--features panic-test,extension-module"
 
       - run: python .github/scripts/smoke_test_native_wheel.py panic-dist/*.whl

@@ -53,6 +53,7 @@ litellm/ui/litellm-dashboard/.next
 litellm/ui/litellm-dashboard/out
 litellm/rust/target/
 litellm/rust_bridge/_rust*.so
+litellm/packaging/litellm-runtime/litellm_runtime/_rust*.so
 *.log
 .env
 .env.local

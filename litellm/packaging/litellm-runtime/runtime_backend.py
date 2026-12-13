@@ -50,7 +50,7 @@ def build_sdist(sdist_directory: str, config_settings: Mapping[str, str | list[s
             shutil.copyfile(ROOT / name, stage / name)
         (stage / "litellm_runtime").mkdir()
         shutil.copyfile(PACKAGE / "litellm_runtime/__init__.py", stage / "litellm_runtime/__init__.py")
-        template: Final = (PACKAGE / "pyproject.toml").read_text()
+        template: Final = (PACKAGE / "pyproject.toml").read_text().partition("[tool.uv]")[0]
         manifest: Final = template.replace("../../rust/", "litellm/rust/").replace(
             'build-backend = "runtime_backend"\nbackend-path = ["."]', 'build-backend = "maturin"'
         )

@@ -59,7 +59,7 @@
 
 # Native extension
 
-- `_rust` ships in every wheel and the sdist builds it, so it is always importable
+- `_rust` ships in `litellm-runtime`. Both SDKs pin it to their own version and expose it through `litellm.rust_bridge`
 - Import it with `from litellm.rust_bridge import _rust` and use the attributes `_rust.pyi` declares
 - Never add a `None` branch, `getattr` default or stand-in class for a missing extension
 

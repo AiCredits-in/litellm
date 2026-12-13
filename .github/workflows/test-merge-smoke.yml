@@ -108,13 +108,12 @@ jobs:
 
       - name: Install and check every interpreter
         run: |
-          cp rust-bridge-dist/litellm/rust_bridge/_rust.abi3.so litellm/rust_bridge/_rust.abi3.so
           install_core() {
-            UV_PROJECT_ENVIRONMENT=".venv-$1" .github/scripts/uv_sync_with_retries.sh --frozen --extra proxy --extra cli --group dev --group proxy-dev --python "$1" --no-install-project &&
-            uv pip install --no-deps --python ".venv-$1/bin/python" rust-bridge-dist/litellm-*.whl
+            UV_PROJECT_ENVIRONMENT=".venv-$1" .github/scripts/uv_sync_with_retries.sh --frozen --extra proxy --extra cli --group dev --group proxy-dev --python "$1" --no-install-package litellm-runtime &&
+            uv pip install --no-deps --python ".venv-$1/bin/python" rust-bridge-dist/litellm_runtime-*.whl
           }
           install_all_extras() {
-            UV_PROJECT_ENVIRONMENT=".venv-all-extras-$1" .github/scripts/uv_sync_with_retries.sh --frozen --all-groups --all-extras --python "$1" --no-install-project --no-install-package litellm-proxy &&
+            UV_PROJECT_ENVIRONMENT=".venv-all-extras-$1" .github/scripts/uv_sync_with_retries.sh --frozen --all-groups --all-extras --python "$1" --no-install-package litellm-runtime --no-install-package litellm-proxy &&
             uv pip install --no-deps --python ".venv-all-extras-$1/bin/python" rust-bridge-dist/*.whl
           }
           smoke_core() {
@@ -139,9 +138,9 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/litellm-sdk-venv
         run: |
-          .github/scripts/uv_sync_with_retries.sh --frozen --no-default-groups --no-install-project --python 3.12
+          .github/scripts/uv_sync_with_retries.sh --frozen --no-default-groups --no-install-package litellm-runtime --python 3.12
           python="$UV_PROJECT_ENVIRONMENT/bin/python"
-          uv pip install --no-deps --python "$python" rust-bridge-dist/litellm-*.whl
+          uv pip install --no-deps --python "$python" rust-bridge-dist/litellm_runtime-*.whl
           "$IN_NETNS" "$python" -I - <<'PY'
           from importlib.util import find_spec
 

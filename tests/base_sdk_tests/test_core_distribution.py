@@ -76,7 +76,7 @@ def test_staging_stamps_release_version_without_modifying_sources(
     tmp_path: Path, source_repository: Path, package: str
 ) -> None:
     source: Final = source_repository
-    for name in SOURCES:
+    for name in dict.fromkeys((*SOURCES, *BUILD.NATIVE_SOURCES)):
         path: Final = source / name
         if name == "litellm":
             path.mkdir()
@@ -119,18 +119,21 @@ def test_staging_stamps_release_version_without_modifying_sources(
         )
     assert manifest.read_bytes() == original
     assert (source / "pyproject.toml").read_text() == '[project]\nname = "litellm"\nversion = "9.8.7rc1"\n'
-    expected: Final = tuple(name for name in SOURCES if package == "litellm-core" or name != "litellm")
+    expected: Final = SOURCES if package == "litellm-core" else BUILD.NATIVE_SOURCES
     assert all(
         (stage / name).read_bytes() == (source / name).read_bytes() for name in expected if (source / name).is_file()
     )
     if package == "litellm-core":
+        assert "litellm-runtime==9.8.7rc1" in staged_project["project"]["dependencies"]
         assert (stage / "litellm" / "__init__.py").read_text() == "shared litellm"
-    assert (stage / "litellm/rust/Cargo.toml").read_text() == "shared rust"
+        assert not (stage / "litellm/rust").exists()
+    else:
+        assert (stage / "litellm/rust/Cargo.toml").read_text() == "shared rust"
 
 
 def test_gateway_staging_refuses_manifest_without_in_tree_rust_path(tmp_path: Path, source_repository: Path) -> None:
     source: Final = source_repository
-    for name in SOURCES:
+    for name in dict.fromkeys((*SOURCES, *BUILD.NATIVE_SOURCES)):
         path: Final = source / name
         if name == "litellm":
             path.mkdir()
@@ -196,19 +199,22 @@ def test_core_wheel_metadata_and_resources(distributions: tuple[Path, Path]) -> 
         assert "litellm/model_prices_and_context_window_backup.json" in names
         assert "litellm/router_strategy/complexity_router/fuse_presets.json" in names
         assert "litellm/proxy/proxy_cli.py" in names
-        assert any(n.startswith("litellm/rust_bridge/_rust.") and n.endswith((".so", ".pyd")) for n in names)
+        assert "litellm/rust_bridge/_rust.pyi" in names
         assert not any(n.startswith("litellm/proxy/_experimental/out/") for n in names)
 
 
-def test_core_artifacts_exclude_local_configuration(distributions: tuple[Path, Path]) -> None:
+@pytest.mark.parametrize("distribution", ["litellm", "litellm_core"])
+def test_sdk_artifacts_exclude_local_configuration(distribution_directory: Path, distribution: str) -> None:
+    (sdk_wheel,) = distribution_directory.glob(f"{distribution}-*.whl")
+    (sdk_sdist,) = distribution_directory.glob(f"{distribution}-*.tar.gz")
     configurations: Final = (
         "litellm/proxy/_new_secret_config.yaml",
         "litellm/proxy/_new_new_secret_config.yaml",
         "litellm/proxy/_super_secret_config.yaml",
     )
-    with zipfile.ZipFile(distributions[0]) as wheel, tarfile.open(distributions[1]) as archive:
+    with zipfile.ZipFile(sdk_wheel) as wheel, tarfile.open(sdk_sdist) as archive:
         for name in configurations:
-            assert name not in wheel.namelist(), f"Core wheel contains ignored configuration {name}"
+            assert name not in wheel.namelist(), f"{distribution} wheel contains ignored configuration {name}"
             assert not any(member.name.endswith(f"/{name}") for member in archive.getmembers())
 
 
@@ -216,12 +222,12 @@ def test_core_artifacts_exclude_local_configuration(distributions: tuple[Path, P
     "relative_path",
     ["litellm/rust/rust-toolchain.toml", "litellm/rust/.cargo/config.toml", "model_prices_and_context_window.json"],
 )
-def test_core_sdist_preserves_native_build_configuration(distribution_directory: Path, relative_path: str) -> None:
-    sdists: Final = tuple(distribution_directory.glob("litellm_core-*.tar.gz"))
+def test_runtime_sdist_preserves_native_build_configuration(distribution_directory: Path, relative_path: str) -> None:
+    sdists: Final = tuple(distribution_directory.glob("litellm_runtime-*.tar.gz"))
     assert len(sdists) == 1
     with tarfile.open(sdists[0]) as archive:
         name: Final = f"{sdists[0].name.removesuffix('.tar.gz')}/{relative_path}"
-        assert name in archive.getnames(), f"Core source distribution is missing {relative_path}"
+        assert name in archive.getnames(), f"Runtime source distribution is missing {relative_path}"
         content: Final = archive.extractfile(name)
         assert content is not None
         assert content.read() == (ROOT / relative_path).read_bytes()
@@ -339,11 +345,8 @@ def test_runtime_source_build_preserves_locked_workspace(tmp_path: Path) -> None
     )
 
 
-def test_runtime_installs_without_sdk_and_embeds_current_catalog(tmp_path: Path) -> None:
-    directory: Final = os.environ.get("RUNTIME_DISTRIBUTION_DIR")
-    if directory is None:
-        pytest.skip("RUNTIME_DISTRIBUTION_DIR is supplied by the installed-distribution CI job")
-    dist: Final = Path(directory)
+def test_runtime_installs_without_sdk_and_embeds_current_catalog(tmp_path: Path, distribution_directory: Path) -> None:
+    dist: Final = distribution_directory
     manifest: Final = ROOT / "litellm/packaging/litellm-runtime/pyproject.toml"
     version: Final = tomllib.loads(manifest.read_text())["project"]["version"]
     (wheel,) = dist.glob("litellm_runtime-*.whl")
@@ -371,3 +374,38 @@ sys.stdout.buffer.write(_rust.bundled_model_cost_map())
 """
     catalog: Final = subprocess.check_output([str(python), "-I", "-c", probe], cwd=tmp_path)
     assert catalog == (ROOT / "model_prices_and_context_window.json").read_bytes()
+
+
+@pytest.mark.parametrize("distribution", ["litellm", "litellm_core"])
+def test_python_distributions_are_universal_and_pin_the_built_runtime(
+    distribution_directory: Path, distribution: str
+) -> None:
+    (runtime,) = distribution_directory.glob("litellm_runtime-*.whl")
+    (wheel,) = distribution_directory.glob(f"{distribution}-*.whl")
+    (sdist,) = distribution_directory.glob(f"{distribution}-*.tar.gz")
+    assert wheel.name.endswith("-py3-none-any.whl")
+    with zipfile.ZipFile(wheel) as package, tarfile.open(sdist) as archive:
+        names: Final = package.namelist()
+        assert "litellm/rust_bridge/_rust.pyi" in names
+        assert not any(
+            name.endswith((".so", ".pyd", "Cargo.toml", "Cargo.lock")) for name in (*names, *archive.getnames())
+        )
+        info: Final = archive.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/PKG-INFO")
+        assert info is not None
+        wheel_metadata: Final = package.read(next(name for name in names if name.endswith(".dist-info/METADATA")))
+        for payload in (info.read(), wheel_metadata):
+            requirements: Final = email.message_from_bytes(payload).get_all("Requires-Dist", ())
+            pins: Final = tuple(req for req in map(Requirement, requirements) if req.name == "litellm-runtime")
+            assert pins == (Requirement(f"litellm-runtime=={runtime.name.split('-')[1]}"),)
+
+
+def test_editable_sdk_builds_its_runtime_from_the_checkout(tmp_path: Path) -> None:
+    subprocess.run(
+        ["uv", "pip", "install", "--python", sys.executable, "--target", str(tmp_path), "--no-deps", "-e", str(ROOT)],
+        check=True,
+    )
+    (metadata,) = tmp_path.glob("litellm-*.dist-info/METADATA")
+    dependencies: Final = email.message_from_bytes(metadata.read_bytes()).get_all("Requires-Dist", ())
+    runtime: Final = ROOT / "litellm/packaging/litellm-runtime"
+    requirements: Final = tuple(req for req in map(Requirement, dependencies) if req.name == "litellm-runtime")
+    assert requirements == (Requirement(f"litellm-runtime @ {runtime.as_uri()}"),)
