@@ -81,6 +81,18 @@ describe("provider_info_helpers", () => {
     expect(getPlaceholder(Providers.AIAND)).toBe("aiand/openai/gpt-oss-120b");
   });
 
+  it("resolves AICredits metadata, name, logo and model placeholder", () => {
+    const metadata = PROVIDER_CREATE_FIELDS.find((provider) => provider.provider === "AICREDITS");
+    expect(provider_map.AICREDITS).toBe(metadata?.litellm_provider);
+    expect(getProviderLogoAndName("aicredits")).toEqual({
+      displayName: "AICredits",
+      logo: providerLogoMap[Providers.AICREDITS],
+    });
+    expect(getProviderLogoAndName("AICREDITS")).toEqual(getProviderLogoAndName("aicredits"));
+    expect(providerLogoMap[Providers.AICREDITS]).toContain("aicredits");
+    expect(getPlaceholder(Providers.AICREDITS)).toBe("aicredits/anthropic/claude-sonnet-5.5");
+  });
+
   it("resolves ResetData name, logo and model placeholder", () => {
     expect(provider_map.RESETDATA).toBe("resetdata");
     expect(getProviderLogoAndName("resetdata")).toEqual({
