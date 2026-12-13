@@ -125,6 +125,37 @@ describe("Settings", () => {
     );
   });
 
+  it.each([
+    ["a hidden webhook", { change_request_proposed: "review" }],
+    ["a list of destinations", { budget_alerts: ["deploy", "team"] }],
+  ])("saves alert switches without replacing %s", async (_, webhooks) => {
+    mockGetCallbacksCall.mockResolvedValue({
+      callbacks: [],
+      available_callbacks: {},
+      alerts: [
+        {
+          name: "slack",
+          variables: {},
+          alerts_to_webhook: { llm_exceptions: "visible", ...webhooks },
+          active_alerts: ["llm_exceptions", "change_request_proposed"],
+        },
+      ],
+    });
+    renderWithProviders(<Settings {...defaultProps} />, { searchParams: { tab: "alerting-types" } });
+
+    const webhook = await screen.findByDisplayValue("visible");
+    fireEvent.click(screen.getByRole("switch", { checked: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() =>
+      expect(setCallbacksCall).toHaveBeenCalledWith(defaultProps.accessToken, {
+        general_settings: { alert_types: ["change_request_proposed"] },
+      }),
+    );
+    expect(webhook).toBeDisabled();
+    expect(screen.getByText(/Edit webhook URLs in the proxy configuration/)).toBeInTheDocument();
+  });
+
   it("opens callback creation from inside the Logging Callbacks tab only", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Settings {...defaultProps} />);

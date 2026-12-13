@@ -7825,6 +7825,7 @@
       }
     },
     "alertTypes": {
+      "webhooksReadOnly": "Some webhooks cannot be shown here. Edit webhook URLs in the proxy configuration. You can still turn alerts on or off.",
       "intro": "Alerts are sent to any Slack-compatible incoming webhook URL (Slack, Rocket.Chat, Mattermost, etc.). Get Slack webhook urls from <docs>here</docs>",
       "columns": {
         "webhookUrl": "Webhook URL (Slack-compatible)"

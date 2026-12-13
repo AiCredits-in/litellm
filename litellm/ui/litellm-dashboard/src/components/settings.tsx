@@ -43,11 +43,7 @@ import {
 import { LoggingCallbacksTable } from "./Settings/LoggingAndAlerts/LoggingCallbacks/LoggingCallbacksTable";
 import { callbackToForm, callbackToPayload, slackToPayload } from "./Settings/LoggingAndAlerts/LoggingCallbacks/mapper";
 import { callbackSchema, slackSchema } from "./Settings/LoggingAndAlerts/LoggingCallbacks/schema";
-import type {
-  AlertType,
-  CallbackFormValues,
-  SlackFormValues,
-} from "./Settings/LoggingAndAlerts/LoggingCallbacks/schema";
+import type { AlertType, CallbackFormValues } from "./Settings/LoggingAndAlerts/LoggingCallbacks/schema";
 import { AlertingObject } from "./Settings/LoggingAndAlerts/LoggingCallbacks/types";
 import { parseErrorMessage } from "./shared/errorUtils";
 
@@ -336,7 +332,7 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
   const [alerts, setAlerts] = useState<any[]>([]);
   const [selectedCallback, setSelectedCallback] = useState<string | null>(null);
   const [catchAllWebhookURL, setCatchAllWebhookURL] = useState<string>("");
-  const [alertToWebhooks, setAlertToWebhooks] = useState<Record<string, string>>({});
+  const [alertToWebhooks, setAlertToWebhooks] = useState<Record<string, string | string[]>>();
   const slackForm = useZodForm(slackSchema, { defaultValues: { activeAlerts: [] } });
   const { setValue: setSlackValue } = slackForm;
   const activeAlerts = slackForm.watch("activeAlerts");
@@ -435,6 +431,10 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
   } satisfies Partial<Record<AlertType, ParseKeys>>;
   const slackAlertTypes = Object.keys(alerts_to_UI_NAME) as (keyof typeof alerts_to_UI_NAME)[];
 
+  const webhooksReadOnly = Object.entries(alertToWebhooks ?? {}).some(
+    ([key, url]) => !Object.hasOwn(alerts_to_UI_NAME, key) || Array.isArray(url),
+  );
+
   useEffect(() => {
     const fetchCallbacks = async () => {
       if (!accessToken || !userRole || !userID) {
@@ -455,10 +455,10 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
             let active_alerts = _alert_info.active_alerts;
             setSlackValue("activeAlerts", active_alerts);
             setCatchAllWebhookURL(catch_all_webhook);
-            setAlertToWebhooks(_alert_info.alerts_to_webhook);
           }
         }
 
+        setAlertToWebhooks(alerts_data?.[0]?.alerts_to_webhook ?? {});
         setAlerts(alerts_data);
       } finally {
         setIsLoadingCallbacks(false);
@@ -575,20 +575,18 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
     };
   };
 
-  const handleSaveAlerts = async (values: SlackFormValues) => {
-    if (!accessToken) {
-      return;
-    }
+  const saveAlerts = slackForm.handleSubmit(async (values) => {
+    if (!accessToken || !alertToWebhooks) return;
 
-    const payload = slackToPayload(values, slackAlertTypes);
+    const payload = slackToPayload(values, webhooksReadOnly ? null : slackAlertTypes);
 
     try {
       await setCallbacksCall(accessToken, payload);
+      toast.success(t("loggingAndAlerts.alertTypes.toasts.saved"));
     } catch (error) {
       toast.fromError(error);
     }
-    toast.success(t("loggingAndAlerts.alertTypes.toasts.saved"));
-  };
+  });
 
   const handleDeleteCallback = (callback: any) => {
     setCallbackToDelete(callback);
@@ -682,6 +680,7 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
                   }}
                 />
               </p>
+              {webhooksReadOnly && <p>{t("loggingAndAlerts.alertTypes.webhooksReadOnly")}</p>}
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -725,6 +724,7 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
                       <TableCell>
                         <Input
                           {...bindSlackWebhook(key)}
+                          disabled={!alertToWebhooks || webhooksReadOnly}
                           type="password"
                           defaultValue={alertToWebhooks?.[key] || catchAllWebhookURL}
                         />
@@ -733,7 +733,7 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
                   ))}
                 </TableBody>
               </Table>
-              <Button size="xs" className="mt-2" onClick={slackForm.handleSubmit(handleSaveAlerts)}>
+              <Button size="xs" className="mt-2" disabled={!alertToWebhooks} onClick={saveAlerts}>
                 {t("loggingAndAlerts.alertTypes.saveChanges")}
               </Button>
 
