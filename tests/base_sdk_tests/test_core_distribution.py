@@ -111,7 +111,9 @@ def test_staging_stamps_release_version_without_modifying_sources(
         assert all(
             (stage / name).exists()
             for name in (
-                "litellm/rust", "litellm/rust/.cargo/config.toml", "litellm/rust/rust-toolchain.toml",
+                "litellm/rust",
+                "litellm/rust/.cargo/config.toml",
+                "litellm/rust/rust-toolchain.toml",
                 "model_prices_and_context_window.json",
             )
         )
@@ -119,9 +121,7 @@ def test_staging_stamps_release_version_without_modifying_sources(
     assert (source / "pyproject.toml").read_text() == '[project]\nname = "litellm"\nversion = "9.8.7rc1"\n'
     expected: Final = tuple(name for name in SOURCES if package == "litellm-core" or name != "litellm")
     assert all(
-        (stage / name).read_bytes() == (source / name).read_bytes()
-        for name in expected
-        if (source / name).is_file()
+        (stage / name).read_bytes() == (source / name).read_bytes() for name in expected if (source / name).is_file()
     )
     if package == "litellm-core":
         assert (stage / "litellm" / "__init__.py").read_text() == "shared litellm"
@@ -177,9 +177,9 @@ def test_core_wheel_metadata_and_resources(distributions: tuple[Path, Path]) -> 
         assert metadata["Version"] == tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         assert not metadata.get_all("Provides-Extra")
         assert not any(n.endswith(".dist-info/entry_points.txt") for n in names)
-        requirements: Final = tomllib.loads((ROOT / "litellm/packaging/litellm-core/pyproject.toml").read_text())["project"][
-            "dependencies"
-        ]
+        requirements: Final = tomllib.loads((ROOT / "litellm/packaging/litellm-core/pyproject.toml").read_text())[
+            "project"
+        ]["dependencies"]
         for python_version in ("3.10", "3.11", "3.12", "3.13", "3.14"):
             environment: Final = {"python_version": python_version, "python_full_version": python_version + ".0"}
             assert {
@@ -321,3 +321,53 @@ def test_staging_rejects_missing_release_version(tmp_path: Path) -> None:
     with pytest.raises(subprocess.CalledProcessError):
         stage_core_distribution(tmp_path, tmp_path / "stage")
     assert not (tmp_path / "stage").exists()
+
+
+def test_runtime_source_build_preserves_locked_workspace(tmp_path: Path) -> None:
+    BUILD.build_core_distribution(tmp_path, sdist_only=True, package="litellm-runtime")
+    (sdist,) = tmp_path.glob("litellm_runtime-*.tar.gz")
+    with tarfile.open(sdist) as archive:
+        archive.extractall(tmp_path, filter="data")
+    source: Final = tmp_path / sdist.name.removesuffix(".tar.gz")
+    for name in ("LICENSE", "model_prices_and_context_window.json", "litellm/rust/Cargo.lock"):
+        assert (source / name).read_bytes() == (ROOT / name).read_bytes()
+    subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1"],
+        cwd=source / "litellm/rust",
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
+
+def test_runtime_installs_without_sdk_and_embeds_current_catalog(tmp_path: Path) -> None:
+    directory: Final = os.environ.get("RUNTIME_DISTRIBUTION_DIR")
+    if directory is None:
+        pytest.skip("RUNTIME_DISTRIBUTION_DIR is supplied by the installed-distribution CI job")
+    dist: Final = Path(directory)
+    manifest: Final = ROOT / "litellm/packaging/litellm-runtime/pyproject.toml"
+    version: Final = tomllib.loads(manifest.read_text())["project"]["version"]
+    (wheel,) = dist.glob("litellm_runtime-*.whl")
+    (sdist,) = dist.glob("litellm_runtime-*.tar.gz")
+    with tarfile.open(sdist) as archive:
+        info: Final = archive.extractfile(f"litellm_runtime-{version}/PKG-INFO")
+        assert info is not None
+        assert email.message_from_bytes(info.read())["Version"] == version
+    with zipfile.ZipFile(wheel) as package:
+        metadata: Final = email.message_from_bytes(package.read(f"litellm_runtime-{version}.dist-info/METADATA"))
+        assert metadata["Name"] == "litellm-runtime"
+        assert metadata["Version"] == version
+        assert not metadata.get_all("Requires-Dist")
+    env: Final = tmp_path / "runtime"
+    subprocess.run(["uv", "venv", "--python", sys.executable, str(env)], check=True)
+    python: Final = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(["uv", "pip", "install", "--python", str(python), str(wheel)], check=True)
+    probe: Final = """
+import importlib.util
+import sys
+from litellm_runtime import _rust
+
+assert importlib.util.find_spec("litellm") is None
+sys.stdout.buffer.write(_rust.bundled_model_cost_map())
+"""
+    catalog: Final = subprocess.check_output([str(python), "-I", "-c", probe], cwd=tmp_path)
+    assert catalog == (ROOT / "model_prices_and_context_window.json").read_bytes()
